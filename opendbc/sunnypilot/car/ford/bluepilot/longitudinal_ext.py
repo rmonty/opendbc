@@ -14,6 +14,7 @@ from collections import deque, namedtuple
 
 import numpy as np
 
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford.values import CarControllerParams
 from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import FORD_FLAG_BP_HEV_CLUSTER_DATA
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
@@ -45,6 +46,10 @@ BrakeThresholds = namedtuple('BrakeThresholds', ['on', 'off'])
 BRAKE_STOCK = BrakeThresholds(on=BRAKE_ACTUATE_TARGET, off=BRAKE_ACTUATE_RELEASE)
 BRAKE_REGEN = BrakeThresholds(on=-0.55, off=-0.40)  # panda floor at MIN_GAS
 REGEN_MIN_SPEED = 3.0  # m/s; below this (and when stopping) regen is off
+# Regen for cruising, the friction brakes for stops: regen turns off below 25 mph and back on above 28 mph, so a stop
+# from road speed hands over to BluePilot's normal braking (brake flag from BRAKE_ACTUATE_TARGET) before the last part
+REGEN_OFF_BELOW = 25.0 * CV.MPH_TO_MS
+REGEN_ON_ABOVE = 28.0 * CV.MPH_TO_MS
 
 # Deep regen. On the Mach-E the car delivers ~0.63-0.66x of a propulsion request (+ drag), so a planned decel
 # deeper than REGEN_CAL_KNEE is requested REGEN_CAL_SLOPE times deeper. Everything else works in planned-decel units.
@@ -121,6 +126,7 @@ class LongitudinalExt:
     self.accel_pred = INACTIVE_GAS  # AccPrpl_A_Pred to send: mirrors gas under regen coasting
     self.regen_brake_on = False
     self.regen_monitor = RegenShortfallMonitor()
+    self.regen_speed_ok = False  # between REGEN_OFF_BELOW and REGEN_ON_ABOVE it keeps its last value
     self.regen_capable = CP is not None and bool(CP.flags & FORD_FLAG_BP_HEV_CLUSTER_DATA)  # hybrid/EV: ICE has no regen
     # the panda's gas floor is fixed at init: never go deeper than it
     self.deep_regen_allowed = CP_SP is not None and bool(CP_SP.safetyParam & FordSafetyFlagsBP.REGEN_BLEND)
@@ -159,8 +165,12 @@ class LongitudinalExt:
   def update(self, CC, CC_SP, CS, op_accel: float, op_gas: float, accel_due_to_pitch: float, stopping: bool = False):
     """Returns (accel, gas, brake_actuate, precharge_actuate) for the ACCDATA message. op_gas is the raw planner
     request; with regen coasting off, one below the panda's floor means propulsion off."""
+    if CS.out.vEgo > REGEN_ON_ABOVE:
+      self.regen_speed_ok = True
+    elif CS.out.vEgo < REGEN_OFF_BELOW:
+      self.regen_speed_ok = False
     regen_active = (published_bool(CC_SP, "BPLongRegenBlend", BPX_LONG_PARAMS) and self.regen_capable and CC.longActive and
-                    not stopping and CS.out.vEgo > REGEN_MIN_SPEED)
+                    not stopping and CS.out.vEgo > REGEN_MIN_SPEED and self.regen_speed_ok)
     if not regen_active and op_gas < MIN_GAS:
       op_gas = INACTIVE_GAS
     disable_bp_long = published_bool(CC_SP, "disable_BP_long_UI", BPX_LONG_PARAMS)

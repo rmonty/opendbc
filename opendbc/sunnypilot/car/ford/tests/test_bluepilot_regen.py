@@ -14,6 +14,7 @@ from opendbc.sunnypilot.car.ford.bluepilot.values_bp import FORD_REGEN_MASS_KG, 
 
 INACTIVE = CarControllerParams.INACTIVE_GAS
 MIN_GAS = CarControllerParams.MIN_GAS
+MPH = 0.44704
 
 
 def make(flags=FORD_FLAG_BP_HEV_CLUSTER_DATA, deep=False, car='FORD_MUSTANG_MACH_E_MK1'):
@@ -96,6 +97,20 @@ class TestRegenGates(unittest.TestCase):
     self.assertTrue(brake)
     _, _, brake, _ = step(make(deep=True), -1.0, -1.0, stopping=True)
     self.assertTrue(brake)
+
+  def test_regen_is_for_cruising_not_stops(self):
+    ext = make(deep=True)
+    _, _, brake, _ = step(ext, -1.0, -1.0, v=30 * MPH)
+    self.assertFalse(brake)                                   # above 28 mph: regen carries it
+    _, _, brake, _ = step(ext, -1.0, -1.0, v=26 * MPH)
+    self.assertFalse(brake)                                   # 25-28 mph: keeps what it had
+    _, gas, brake, _ = step(ext, -1.0, -1.0, v=24 * MPH)
+    self.assertTrue(brake and gas == INACTIVE)                # below 25 mph: BluePilot's normal braking
+    _, _, brake, _ = step(ext, -1.0, -1.0, v=27 * MPH)
+    self.assertTrue(brake)                                    # still off until back above 28 mph
+    _, _, brake, _ = step(ext, -1.0, -1.0, v=29 * MPH)
+    self.assertFalse(brake)
+    self.assertTrue(step(make(deep=True), -1.0, -1.0, v=26 * MPH)[2])  # a fresh start in the band: off
 
   def test_a_full_pack_pushes_decel_to_the_friction_brakes(self):
     _, gas, brake, _ = step(make(deep=True), -0.8, -0.8, limit_kw=5.0)
